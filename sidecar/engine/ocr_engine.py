@@ -1,45 +1,39 @@
-import time
-
-from paddleocr import PaddleOCR
 import cv2
-import numpy as np
-import logging
+import time
 import os
+import logging
+import numpy as np
+from paddleocr import PaddleOCR
 
-os.environ['PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK'] = 'True'
 logging.getLogger("ppocr").setLevel(logging.ERROR)
+os.environ['PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK'] = 'True'
 
 class OCRProcessor:
     def __init__(self):
-        self.ocr = PaddleOCR(use_angle_cls=False, lang='es', enable_mkldnn=True)
+        # Quitamos show_log para evitar el ValueError
+        self.ocr = PaddleOCR(use_angle_cls=False, lang='es')
 
     def clean_image(self, img):
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        _, thresh = cv2.threshold(gray, 170, 255, cv2.THRESH_BINARY)
+        _, thresh = cv2.threshold(gray, 180, 255, cv2.THRESH_BINARY_INV)
         return thresh
 
     def read_slot(self, slot_img):
         if slot_img is None or slot_img.size == 0:
             return None, 0
 
-        clean = self.clean_image(slot_img)
-        
-        # Validación: Si la imagen está casi toda negra, no procesar
-        if cv2.countNonZero(clean) < 50: # Menos de 50 píxeles blancos
-            return None, 0
+        img_resized = cv2.resize(slot_img, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+        clean = self.clean_image(img_resized)
 
         try:
-            # Aquí es donde ocurría el IndexError
-            result = self.ocr.predict(clean)
+            result = self.ocr.ocr(clean, cls=False)
 
-            # Validaciones de estructura de PaddleOCR
-            if not result or len(result) == 0 or result[0] is None:
+            if not result or not isinstance(result, list) or len(result) == 0 or result[0] is None:
                 return None, 0
 
             full_text = ""
             for line in result[0]:
-                # line[1][0] es el texto detectado
-                if len(line) > 1:
+                if isinstance(line, list) and len(line) > 1:
                     full_text += str(line[1][0]) + " "
             
             if not full_text.strip():
@@ -47,25 +41,18 @@ class OCRProcessor:
 
             return self.parse_loot(full_text)
 
-        except (IndexError, TypeError, Exception) as e:
-            logging.error(f"OCR Error: {e}")
+        except Exception:
             return None, 0
-   
+
     def parse_loot(self, text):
-        text = text.lower()
-        if ' x ' in text:
-            parts = text.split(' x ')
-            name = parts[0].strip()
-            qty = parts[1].strip()
-        elif ' x' in text:
-            parts = text.split(' x')
-            name = parts[0].strip()
-            qty = parts[1].strip()
+        if ' x ' in text.lower():
+            parts = text.lower().split(' x ')
+            name, qty = parts[0].strip(), parts[1].strip()
+        elif ' x' in text.lower():
+            parts = text.lower().split(' x')
+            name, qty = parts[0].strip(), parts[1].strip()
         else:
-            name = text.strip()
-            qty = "1"
+            name, qty = text.strip(), "1"
         
         qty = ''.join(filter(str.isdigit, qty))
-        qty = qty if qty else "1"
-        
-        return name.capitalize(), qty
+        return name.title(), (int(qty) if qty else 1)
