@@ -1,0 +1,16 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "BSL: Ejecutar Proyecto",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/sidecar/main.py", 
+            "console": "integratedTerminal",
+            "justMyCode": true,
+            "env": {
+                "PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK": "True"
+            }
+        }
+    ]
+}

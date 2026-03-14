@@ -1,93 +1,85 @@
 import cv2
 import numpy as np
 import json
-import os
 
 class LootScanner:
     def __init__(self):
-        with open('resources/config.json', 'r') as f:
-            self.config = json.load(f)
+        # Cargamos la configuración de la región fija
+        self.config_path = 'resources/config.json'
+        self.load_config()
         
         self.num_slots = 5
-        # Guardamos el último estado de cada slot para comparar
+        # Guardamos el estado anterior para detectar movimiento
         self.last_slots_frames = [None] * self.num_slots
-        self.data_region_coords = None # X, Y, W, H fijos después de encontrar el ancla
+
+    def load_config(self):
+        """Carga las coordenadas X, Y, W, H desde el JSON."""
+        try:
+            with open(self.config_path, 'r') as f:
+                conf = json.load(f)["data_region"]
+                self.x = conf["x"]
+                self.y = conf["y"]
+                self.w = conf["w"]
+                self.h = conf["h"]
+                self.data_region_coords = (self.x, self.y, self.w, self.h)
+        except Exception as e:
+            print(f"❌ Error al cargar config.json: {e}")
+            # Valores por defecto si falla la carga
+            self.data_region_coords = (0, 0, 100, 100)
 
     def find_data_region_once(self, frame):
-        """Busca el ancla una vez para fijar la región de lectura."""
-        anchor_img = cv2.imread('resources/anchor_ref.png')
-        res = cv2.matchTemplate(frame, anchor_img, cv2.TM_CCOEFF_NORMED)
-        _, max_val, _, max_loc = cv2.minMaxLoc(res)
-
-        if max_val > 0.6: # Umbral más bajo porque en grind no hay cuadro gris
-            ax, ay = max_loc
-            conf = self.config["data_region"]
-            self.data_region_coords = (ax + conf["offset_x"], ay + conf["offset_y"], conf["w"], conf["h"])
-            print(f"🎯 Región de grind fijada en: {self.data_region_coords}")
+        """
+        En modo región fija, solo valida que las coordenadas 
+        estén dentro de los límites de la pantalla capturada.
+        """
+        fh, fw = frame.shape[:2]
+        if self.x + self.w <= fw and self.y + self.h <= fh:
             return True
+        print(f"⚠️ Alerta: La región ({self.x}+{self.w}) excede la resolución ({fw}x{fh})")
         return False
 
     def has_changed(self, slot_index, current_slot_frame):
-        """Detecta si hay píxeles nuevos (un drop apareciendo)."""
-        prev_frame = self.last_slots_frames[slot_index]
+        """Detecta si hay un ítem real basado en bordes y brillo."""
+        # 1. Convertir a Gris
+        gray = cv2.cvtColor(current_slot_frame, cv2.COLOR_BGR2GRAY)
         
-        if prev_frame is None:
-            self.last_slots_frames[slot_index] = current_slot_frame
-            return False
-
-        # Diferencia absoluta entre el frame actual y el anterior
-        diff = cv2.absdiff(current_slot_frame, prev_frame)
-        gray = cv2.cvtColor(diff, cv2.COLOR_BGR2GRAY)
-        _, thresh = cv2.threshold(gray, 25, 255, cv2.THRESH_BINARY)
+        # 2. Filtro de bordes (Canny)
+        # Esto detecta las líneas de las letras y los bordes de los iconos.
+        # Si solo hay pasto o fondo borroso, habrá pocos bordes.
+        edges = cv2.Canny(gray, 100, 200)
         
-        change_amount = np.sum(thresh > 0)
+        # 3. Máscara de Brillo
+        # El texto de los drops en BDO es blanco brillante.
+        _, brightness = cv2.threshold(gray, 200, 255, cv2.THRESH_BINARY)
+        
+        # Combinamos: buscamos zonas que tengan bordes (texto) Y sean brillantes
+        combined = cv2.bitwise_and(edges, brightness)
+        
+        # Contamos cuánta "densidad de objeto" hay
+        pixel_count = np.sum(combined > 0)
+        
+        # Guardamos para la siguiente comparación (opcional)
         self.last_slots_frames[slot_index] = current_slot_frame
 
-        # Si cambian más de 100 píxeles, es que hay un drop nuevo o moviéndose
-        return change_amount > 100
+        # Umbral de seguridad: 
+        # Si hay más de 150 píxeles que parecen "texto brillante", hay loot.
+        return pixel_count > 150
 
-    def get_slots(self, frame):
-        if self.data_region_coords is None: return []
+    def get_slots_with_coords(self, frame):
+        """Divide la región fija en 5 y devuelve los frames y sus posiciones."""
+        slot_h = self.h // self.num_slots
+        results = []
         
-        x, y, w, h = self.data_region_coords
-        region = frame[y:y+h, x:x+w]
-        
-        slot_h = h // self.num_slots
-        slots = []
         for i in range(self.num_slots):
-            y_start = i * slot_h
-            y_end = (i + 1) * slot_h
-            slots.append(region[y_start:y_end, 0:w])
-        return slots
-
-if __name__ == "__main__":
-    import dxcam
-    
-    # Configuramos la cámara para captura ultra rápida
-    camera = dxcam.create(output_color="BGR")
-    scanner = LootScanner()
-    initialized = False
-
-    print("🛰️ Black Spirit Lens: ESPERANDO ACTIVACIÓN...")
-    print("Abre el juego y asegúrate de que el Historial de Items sea visible.")
-
-    # El loop ahora corre a la velocidad de tu monitor
-    while True:
-        frame = camera.grab()
-        if frame is None: continue
-
-        if not initialized:
-            # Busca el ancla en vivo
-            initialized = scanner.find_data_region_once(frame)
-            continue
-
-        # Una vez detectado, monitorea los slots en silencio
-        slots = scanner.get_slots(frame)
-        for i, slot in enumerate(slots):
-            if scanner.has_changed(i, slot):
-                # Por ahora solo imprimimos, luego esto activará el OCR
-                print(f"✨ Detectado Item en Slot {i+1}")
-                # Quitamos los cv2.imshow para que no te molesten mientras juegas
-        
-        # Opcional: una tecla de emergencia para recalibrar o salir
-        # (Aunque en modo background usaremos atajos de teclado globales)
+            # Invertimos el orden: i=0 es el slot de abajo (más reciente)
+            # Calculamos y_start desde el fondo de la región hacia arriba
+            y_start = self.y + self.h - ((i + 1) * slot_h)
+            
+            # Extraemos el recorte del slot
+            slot_frame = frame[y_start:y_start + slot_h, self.x:self.x + self.w]
+            
+            # Guardamos coordenadas para que el Monitor OpenCV sepa dónde dibujar
+            coords = (self.x, y_start, self.w, slot_h)
+            results.append((slot_frame, coords))
+            
+        return results
