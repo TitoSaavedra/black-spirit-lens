@@ -1,0 +1,6 @@
+[tools]
+python = "3.11"
+
+[tasks.dev]
+description = "Levanta el sidecar de Python (el core Tauri/Rust aun no esta implementado, ver README/roadmap)"
+run = "powershell -ExecutionPolicy Bypass -File run.ps1"
