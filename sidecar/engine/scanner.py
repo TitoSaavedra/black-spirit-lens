@@ -11,6 +11,8 @@ class LootScanner:
         self.num_slots = 5
         # Guardamos el estado anterior para detectar movimiento
         self.last_slots_frames = [None] * self.num_slots
+        # Para comparar frames y evitar detecciones de la misma imagen
+        self.last_frame_for_comparison = [None] * self.num_slots
 
     def load_config(self):
         """Carga las coordenadas X, Y, W, H desde el JSON."""
@@ -39,31 +41,24 @@ class LootScanner:
         return False
 
     def has_changed(self, slot_index, current_slot_frame):
-        """Detecta si hay un ítem real basado en bordes y brillo."""
-        # 1. Convertir a Gris
-        gray = cv2.cvtColor(current_slot_frame, cv2.COLOR_BGR2GRAY)
-        
-        # 2. Filtro de bordes (Canny)
-        # Esto detecta las líneas de las letras y los bordes de los iconos.
-        # Si solo hay pasto o fondo borroso, habrá pocos bordes.
-        edges = cv2.Canny(gray, 100, 200)
-        
-        # 3. Máscara de Brillo
-        # El texto de los drops en BDO es blanco brillante.
-        _, brightness = cv2.threshold(gray, 200, 255, cv2.THRESH_BINARY)
-        
-        # Combinamos: buscamos zonas que tengan bordes (texto) Y sean brillantes
-        combined = cv2.bitwise_and(edges, brightness)
-        
-        # Contamos cuánta "densidad de objeto" hay
-        pixel_count = np.sum(combined > 0)
-        
-        # Guardamos para la siguiente comparación (opcional)
-        self.last_slots_frames[slot_index] = current_slot_frame
+        """Detecta si hay un ítem real basado en bordes y brillo, evitando frames idénticos."""
+        last_frame = self.last_frame_for_comparison[slot_index]
 
-        # Umbral de seguridad: 
-        # Si hay más de 150 píxeles que parecen "texto brillante", hay loot.
-        return pixel_count > 150
+        if last_frame is not None:
+            diff = cv2.absdiff(last_frame, current_slot_frame)
+            mae = np.mean(diff)
+            if mae < 5:
+                return False
+
+        self.last_frame_for_comparison[slot_index] = current_slot_frame.copy()
+
+        gray = cv2.cvtColor(current_slot_frame, cv2.COLOR_BGR2GRAY)
+        edges = cv2.Canny(gray, 100, 200)
+        _, brightness = cv2.threshold(gray, 200, 255, cv2.THRESH_BINARY)
+        combined = cv2.bitwise_and(edges, brightness)
+        pixel_count = np.sum(combined > 0)
+        self.last_slots_frames[slot_index] = current_slot_frame
+        return pixel_count > 125
 
     def get_slots_with_coords(self, frame):
         """Divide la región fija en 5 y devuelve los frames y sus posiciones."""

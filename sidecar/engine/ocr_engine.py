@@ -1,45 +1,38 @@
 import cv2
 import re
-from rapidocr_onnxruntime import RapidOCR
+import easyocr
 
 
 class OCRProcessor:
     def __init__(self):
-        self.ocr = RapidOCR()
+        self.reader = easyocr.Reader(['es'], gpu=False)
 
     def clean_image(self, img):
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        _, thresh = cv2.threshold(gray, 180, 255, cv2.THRESH_BINARY_INV)
-        return thresh
+        blurred = cv2.GaussianBlur(gray, (3, 3), 0)
+        return blurred
 
     def read_slot(self, slot_img):
         if slot_img is None or slot_img.size == 0:
             return None, 0
 
         img_resized = cv2.resize(
-            slot_img, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC
+            slot_img, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC
         )
 
         clean = self.clean_image(img_resized)
 
         try:
-            result, _ = self.ocr(clean)
+            result = self.reader.readtext(clean, detail=0)
+            text = ' '.join(result)
 
-            if not result:
+            if not text.strip():
                 return None, 0
 
-            full_text = ""
+            return self.parse_loot(text)
 
-            for line in result:
-                bbox, text, conf = line
-                full_text += text + " "
-
-            if not full_text.strip():
-                return None, 0
-
-            return self.parse_loot(full_text)
-
-        except Exception:
+        except Exception as e:
+            print(f"Error procesando imagen para OCR: {e}")
             return None, 0
 
     def parse_loot(self, text):

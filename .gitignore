@@ -9,3 +9,6 @@ __pycache__/
 *.log
 debug_output/frames/*
 
+# Datos de runtime generados en juego, no son codigo fuente
+drops.json
+
